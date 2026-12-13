@@ -1,31 +1,56 @@
 # Airbnb — AI Trip War Room (Track A — Full-Stack)
 
-**Collaborative Group Itinerary Canvas & Real-Time Logistics Engine**  
-Built with **Option B — Plain JavaScript (ES Modules, zero TypeScript)** across Node.js, Express.js, Socket.io, MongoDB + Mongoose, and React + Vite + Tailwind CSS (**Theme 2 — Midnight Obsidian & Electric Sunset Dark**).
+Real-time multiplayer trip-planning canvas, grounded RAG AI Concierge, proactive conflict detector, contested-slot voting engine, integer-cents budget splitter, and hybrid group recommendation platform.
 
-## Phase 1 Deliverables Included
-- **Monorepo Structure:** `server/` (Express + Mongoose + Socket.io), `client/` (React + Vite + Tailwind CSS), `docker-compose.yml`, `.env.example`, `setup.ps1`.
-- **Single Shared Mongoose Connection Pool (`server/src/config/db.js`):** Shared across REST endpoints and Socket.io gateway.
-- **6 Core Mongoose Schemas & Indexes:** `User`, `Trip`, `ItineraryItem` (`{ tripId: 1, dayIndex: 1 }`), `VenueMetadata` (`{ destination: 1, "coordinates.lat": 1, "coordinates.lng": 1 }`), `ChatMessage`, `Interaction`.
-- **JWT Auth (`<= 1h`) + Refresh Token + 4-Tier RBAC:** Enforced server-side across `Viewer`, `Planner`, `Leader`, and `Admin`.
-- **Deterministic Offline Dataset (`144` venues across Lisbon, Tokyo, Paris):** Zero external API keys required.
-- **UI Screen 1 (`/auth`) & Core Navigation Shells (`/dashboard`, `/trips/:tripId`, `/admin/venues`).**
+## Selected Track & Tech Stack
+- **Track:** Track A — Full-Stack (React Client + Node/Express REST + Socket.io Real-Time Gateway + MongoDB)
+- **Language:** 100% Plain JavaScript (ES Modules, zero TypeScript)
+- **Backend:** Node.js, Express.js, Socket.io, Mongoose, JWT (`jsonwebtoken`), `bcryptjs`
+- **Frontend:** React 18, Vite, Tailwind CSS (Theme 2: Midnight Obsidian & Electric Sunset Dark)
+- **Testing & Benchmarking:** Jest, Supertest, `socket.io-client`, `mongodb-memory-server`
 
-## Seeded Demo Accounts (All 4 RBAC Roles)
-| Role | Name | Email | Password | Dietary Tags | Daily Cap |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Leader** | Ananya Sharma | `ananya.sharma@example.com` | `Password123!` | vegetarian, vegan | $150/day |
-| **Planner** | Rohit Verma | `rohit.verma@example.com` | `Password123!` | vegetarian | $150/day |
-| **Planner** | Meera Patel | `meera.patel@example.com` | `Password123!` | vegan, gluten-free | $180/day |
-| **Viewer** | Tanvi Rao | `viewer.guest@example.com` | `Password123!` | vegetarian | $120/day |
-| **Admin** | Platform Admin | `admin@airbnb-warroom.local` | `AdminPass123!` | none | $300/day |
+## Quick Start (Local Development)
 
-Active Invite Code: **`AB-7Q2K`** (`Lisbon, Portugal — Lisbon Coast & Alfama Escape`)
+1. **Install dependencies:**
 
-## Quick Start (Local Windows / Node 20+)
-```powershell
-.\setup.ps1
-npm run dev:server
-# In a second terminal:
-npm run dev:client
-```
+    npm install
+    npm install --prefix server
+    npm install --prefix client
+
+2. **Configure environment variables:**
+
+    Copy `.env.example` to `.env` (or `server/.env`). Never commit `.env` files.
+
+3. **Seed deterministic demo data (all 4 RBAC roles, active trips, 144+ venues):**
+
+    npm run seed --prefix server
+
+4. **Run automated test suites & 8-client KPI load benchmark:**
+
+    npm test
+    npm run benchmark
+
+5. **Start Backend & Frontend servers:**
+
+    npm run dev --prefix server
+    npm run dev --prefix client
+
+## Single-Command Docker Compose Startup
+
+    docker-compose up --build
+
+- Client UI: `http://localhost:5173`
+- Backend API & Socket.io Gateway: `http://localhost:5000`
+- Health Check: `http://localhost:5000/api/v1/health`
+
+## Seeded Demo Accounts (Password: `Password123!`)
+- **Leader:** `ananya.sharma@example.com` (Active Lisbon Trip Invite Code: `AB-7Q2K`)
+- **Planner:** Query `User.findOne({ role: 'planner' })` or register via `/auth`
+- **Viewer:** Query `User.findOne({ role: 'viewer' })` or register via `/auth`
+- **Admin:** Query `User.findOne({ role: 'admin' })` or register via `/auth` (Access `/admin/venues`)
+
+## Documentation Index
+- `docs/ARCHITECTURE.md` — 5-layer system architecture, MongoDB schema & indexes, `positionVersion` optimistic concurrency, and AI RAG pipeline.
+- `docs/API_REFERENCE.md` — Complete REST API (`/api/v1`) and Socket.io event specifications.
+- `docs/RETROSPECTIVE.md` — Measured KPI benchmark results, architectural trade-offs, and future enhancements.
+- `docs/postman_collection.json` — Importable Postman collection covering all endpoints.

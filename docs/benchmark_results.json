@@ -1,0 +1,41 @@
+{
+  "timestamp": "2026-12-13T14:27:24.142Z",
+  "concurrentClients": 8,
+  "kpis": {
+    "itinerarySyncDriftP95Ms": {
+      "measured": 1.08,
+      "target": "< 100 ms",
+      "passed": true
+    },
+    "webSocketFanOutP95Ms": {
+      "measured": 6.56,
+      "target": "< 500 ms",
+      "passed": true
+    },
+    "restApiLatencyP95Ms": {
+      "measured": 67.14,
+      "target": "< 200 ms",
+      "passed": true
+    },
+    "aiConciergeLatencyP95Ms": {
+      "measured": 14.41,
+      "target": "< 3000 ms",
+      "passed": true
+    },
+    "constraintMatchValidityPct": {
+      "measured": 100,
+      "target": "100%",
+      "passed": true
+    },
+    "budgetReconciliationAccuracyPct": {
+      "measured": 100,
+      "target": "100%",
+      "passed": true
+    },
+    "recommendationPrecisionAt5": {
+      "measured": 0.8,
+      "target": ">= 0.60",
+      "passed": true
+    }
+  }
+}
