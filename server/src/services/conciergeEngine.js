@@ -303,7 +303,7 @@ export async function askAiConcierge({
       ? 'is open 24 hours'
       : `is open ${top.hours.open}–${top.hours.close}`;
 
-    answer = `${top.name} ${walkClause}${dietaryClause}costs $${top.pricePerPerson} per person (within your $${effectiveBudgetCeiling} ceiling), and ${hoursClause}. ${[""].join(" ")}`;
+    answer = `${top.name} ${walkClause}${dietaryClause}costs $${top.pricePerPerson} per person (within your $${effectiveBudgetCeiling} ceiling), and ${hoursClause}. [Source: ${top.venueId}]`;
   } else {
     answer =
       `No venues in ${trip.destination} satisfied all active hard constraints simultaneously ` +

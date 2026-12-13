@@ -1,3 +1,5 @@
+import { calculateEvenSplit, calculateWeightedSplit } from '../services/budgetEngine.js';
+import { evaluateRoomConflicts } from '../services/conflictDetector.js';
 import { Router } from 'express';
 import { Trip } from '../models/Trip.js';
 import { ItineraryItem } from '../models/ItineraryItem.js';
@@ -276,6 +278,67 @@ router.patch(
         status: trip.status,
         settings: trip.settings
       });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+
+router.get(
+  '/:id/budget',
+  requireAuth,
+  requireTripRole('viewer', 'planner', 'leader', 'admin'),
+  async (req, res, next) => {
+    try {
+      const trip = await Trip.findById(req.params.id).populate(
+        'participantIds',
+        'displayName email role preferences'
+      );
+      if (!trip) return res.status(404).json({ error: 'Trip Room not found.' });
+
+      const items = await ItineraryItem.find({ tripId: trip._id });
+      const mode = String(req.query.mode || 'even').toLowerCase();
+      const weights = {};
+      if (req.query.weights) {
+        String(req.query.weights)
+          .split(',')
+          .forEach((pair) => {
+            const [uid, w] = pair.split(':');
+            if (uid && Number(w) > 0) weights[uid.trim()] = Number(w);
+          });
+      }
+
+      const result =
+        mode === 'weighted'
+          ? calculateWeightedSplit({ items, participants: trip.participantIds || [], weights })
+          : calculateEvenSplit({ items, participants: trip.participantIds || [] });
+
+      return res.status(200).json({
+        tripId: trip._id.toString(),
+        tripBudgetDollars: trip.totalBudget,
+        ...result
+      });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
+router.get(
+  '/:id/conflicts',
+  requireAuth,
+  requireTripRole('viewer', 'planner', 'leader', 'admin'),
+  async (req, res, next) => {
+    try {
+      const items = await ItineraryItem.find({ tripId: req.params.id });
+      const conflicts = await evaluateRoomConflicts({
+        tripId: req.params.id,
+        items,
+        io: null,
+        persist: false
+      });
+      return res.status(200).json({ tripId: req.params.id, conflicts });
     } catch (err) {
       return next(err);
     }

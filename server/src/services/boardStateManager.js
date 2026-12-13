@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Trip } from '../models/Trip.js';
 import { ItineraryItem } from '../models/ItineraryItem.js';
+import { VenueMetadata } from '../models/VenueMetadata.js';
 
 const roomsCache = new Map();
 
@@ -32,6 +33,7 @@ class BoardStateManager {
       return this.rooms.get(key);
     }
 
+    if (mongoose.connection.readyState !== 1) return null;
     const trip = await Trip.findById(key);
     if (!trip) return null;
 
@@ -57,6 +59,7 @@ class BoardStateManager {
       disconnectTimer: null,
       onlineUsers: new Map(),
       items: itemsMap,
+      activeVotes: new Map(),
       dirtyItemIds: new Set(),
       flushTimer: null
     };
@@ -96,12 +99,17 @@ class BoardStateManager {
           filter: { _id: new mongoose.Types.ObjectId(id) },
           update: {
             $set: {
+              title: item.title,
+              venueCode: item.venueCode,
+              pricePerPerson: item.pricePerPerson,
+              dietaryTags: item.dietaryTags || [],
               dayIndex: item.dayIndex,
               startTime: item.startTime,
               endTime: item.endTime,
               lifecycleStage: item.lifecycleStage,
               positionVersion: item.positionVersion,
-              votes: item.votes || {}
+              votes: item.votes || {},
+              voteClosesAt: item.voteClosesAt || null
             }
           }
         }
@@ -281,6 +289,223 @@ class BoardStateManager {
     return { item, items: this.getItemsArray(room) };
   }
 
+  async openVote({ tripId, user, payload, onAutoResolve }) {
+    const room = await this.getOrLoadRoom(tripId);
+    if (!room) throw Object.assign(new Error('Trip Room not found.'), { status: 404 });
+    if (user.roomRole === 'viewer') {
+      throw Object.assign(new Error('Forbidden: Viewers cannot open contested-slot votes.'), {
+        status: 403
+      });
+    }
+
+    const {
+      itemId,
+      candidateVenueIds = [],
+      candidates = [],
+      durationMs = 30000
+    } = payload || {};
+
+    const item = room.items.get(String(itemId));
+    if (!item) throw Object.assign(new Error('Itinerary item not found.'), { status: 404 });
+    if (item.lifecycleStage === 'locked') {
+      throw Object.assign(new Error('Cannot open vote on a Locked item.'), { status: 409 });
+    }
+
+    // Build rich candidate list from provided candidates or VenueMetadata lookup
+    let resolvedCandidates = Array.isArray(candidates) && candidates.length > 0 ? [...candidates] : [];
+    if (resolvedCandidates.length === 0 && Array.isArray(candidateVenueIds)) {
+      for (const vid of candidateVenueIds) {
+        if (vid === (item.venueCode || item._id)) {
+          resolvedCandidates.push({
+            venueId: vid,
+            name: item.title,
+            pricePerPerson: item.pricePerPerson,
+            dietaryTags: item.dietaryTags || []
+          });
+        } else {
+          const vDoc = await VenueMetadata.findOne({ venueCode: vid });
+          resolvedCandidates.push(
+            vDoc
+              ? {
+                  venueId: vDoc.venueCode,
+                  name: vDoc.name,
+                  pricePerPerson: vDoc.pricePerPerson,
+                  dietaryTags: vDoc.dietaryTags || []
+                }
+              : {
+                  venueId: String(vid),
+                  name: String(vid),
+                  pricePerPerson: item.pricePerPerson,
+                  dietaryTags: []
+                }
+          );
+        }
+      }
+    }
+
+    if (resolvedCandidates.length < 2) {
+      throw Object.assign(new Error('At least 2 candidates are required to open a vote.'), {
+        status: 400
+      });
+    }
+
+    const existingVote = room.activeVotes.get(item._id);
+    if (existingVote?.timer) clearTimeout(existingVote.timer);
+
+    const safeDuration = Math.max(150, Math.min(300000, Number(durationMs) || 30000));
+    const closesAt = new Date(Date.now() + safeDuration).toISOString();
+    const idsList = resolvedCandidates.map((c) => c.venueId);
+
+    const voteSession = {
+      itemId: item._id,
+      candidateVenueIds: idsList,
+      candidates: resolvedCandidates,
+      votes: {},
+      openedByUserId: user.id,
+      closesAt,
+      timer: null
+    };
+
+    if (typeof onAutoResolve === 'function') {
+      voteSession.timer = setTimeout(() => {
+        onAutoResolve(item._id);
+      }, safeDuration);
+    }
+
+    room.activeVotes.set(item._id, voteSession);
+
+    item.lifecycleStage = 'voting';
+    item.votes = {};
+    item.voteClosesAt = closesAt;
+    item.positionVersion += 1;
+
+    room.items.set(item._id, item);
+    room.dirtyItemIds.add(item._id);
+    await this.flushDirtyItems(tripId);
+
+    return {
+      itemId: item._id,
+      candidateVenueIds: idsList,
+      candidates: resolvedCandidates,
+      closesAt,
+      item,
+      items: this.getItemsArray(room)
+    };
+  }
+
+  async castVote({ tripId, user, payload }) {
+    const room = await this.getOrLoadRoom(tripId);
+    if (!room) throw Object.assign(new Error('Trip Room not found.'), { status: 404 });
+
+    const { itemId, choiceVenueId, choice } = payload || {};
+    const selectedId = String(choiceVenueId || choice || '');
+    const voteSession = room.activeVotes.get(String(itemId));
+    if (!voteSession) {
+      throw Object.assign(new Error('No active vote session for this itinerary item.'), {
+        status: 404
+      });
+    }
+
+    if (!voteSession.candidateVenueIds.includes(selectedId)) {
+      throw Object.assign(new Error(`Invalid vote option '${selectedId}'.`), { status: 400 });
+    }
+
+    voteSession.votes[user.id] = selectedId;
+
+    const tally = {};
+    for (const cid of voteSession.candidateVenueIds) tally[cid] = 0;
+    for (const chosen of Object.values(voteSession.votes)) {
+      tally[chosen] = (tally[chosen] || 0) + 1;
+    }
+
+    const item = room.items.get(String(itemId));
+    if (item) {
+      item.votes = { ...voteSession.votes };
+      room.dirtyItemIds.add(item._id);
+      this.scheduleFlush(room);
+    }
+
+    return {
+      itemId: String(itemId),
+      userId: user.id,
+      displayName: user.displayName,
+      choiceVenueId: selectedId,
+      tally,
+      totalVotes: Object.keys(voteSession.votes).length
+    };
+  }
+
+  async resolveVote({ tripId, itemId, lockWinner = true }) {
+    const room = await this.getOrLoadRoom(tripId);
+    if (!room) throw Object.assign(new Error('Trip Room not found.'), { status: 404 });
+
+    const key = String(itemId);
+    const voteSession = room.activeVotes.get(key);
+    if (!voteSession) {
+      throw Object.assign(new Error('No active vote session to resolve.'), { status: 404 });
+    }
+
+    if (voteSession.timer) {
+      clearTimeout(voteSession.timer);
+      voteSession.timer = null;
+    }
+    room.activeVotes.delete(key);
+
+    const tally = {};
+    for (const cid of voteSession.candidateVenueIds) tally[cid] = 0;
+    for (const chosen of Object.values(voteSession.votes)) {
+      tally[chosen] = (tally[chosen] || 0) + 1;
+    }
+
+    // Determine winner deterministically (Leader vote breaks ties, else candidate order)
+    let winningVenueId = voteSession.candidateVenueIds[0];
+    let bestCount = -1;
+    const leaderChoice = voteSession.votes[room.leaderUserId];
+
+    for (const cid of voteSession.candidateVenueIds) {
+      const count = tally[cid] || 0;
+      if (count > bestCount) {
+        bestCount = count;
+        winningVenueId = cid;
+      } else if (count === bestCount && leaderChoice === cid) {
+        winningVenueId = cid;
+      }
+    }
+
+    const winningCandidate =
+      voteSession.candidates.find((c) => c.venueId === winningVenueId) ||
+      voteSession.candidates[0];
+
+    const item = room.items.get(key);
+    if (item && winningCandidate) {
+      item.venueCode = winningCandidate.venueId;
+      item.title = winningCandidate.name;
+      if (typeof winningCandidate.pricePerPerson === 'number') {
+        item.pricePerPerson = winningCandidate.pricePerPerson;
+      }
+      if (Array.isArray(winningCandidate.dietaryTags)) {
+        item.dietaryTags = winningCandidate.dietaryTags;
+      }
+      item.lifecycleStage = lockWinner ? 'locked' : 'drafting';
+      item.voteClosesAt = null;
+      item.positionVersion += 1;
+      item.updatedAt = new Date().toISOString();
+
+      room.items.set(key, item);
+      room.dirtyItemIds.add(key);
+      await this.flushDirtyItems(tripId);
+    }
+
+    return {
+      itemId: key,
+      winningVenueId,
+      winningCandidate,
+      tally,
+      item,
+      items: this.getItemsArray(room)
+    };
+  }
+
   async removeItem({ tripId, user, itemId }) {
     const room = await this.getOrLoadRoom(tripId);
     if (!room) throw Object.assign(new Error('Trip Room not found.'), { status: 404 });
@@ -299,6 +524,10 @@ class BoardStateManager {
       });
     }
 
+    const activeVote = room.activeVotes.get(String(itemId));
+    if (activeVote?.timer) clearTimeout(activeVote.timer);
+    room.activeVotes.delete(String(itemId));
+
     room.items.delete(String(itemId));
     room.dirtyItemIds.delete(String(itemId));
     await ItineraryItem.deleteOne({ _id: itemId });
@@ -310,6 +539,11 @@ class BoardStateManager {
     const room = this.rooms.get(String(tripId));
     if (room?.flushTimer) clearTimeout(room.flushTimer);
     if (room?.disconnectTimer) clearTimeout(room.disconnectTimer);
+    if (room?.activeVotes) {
+      for (const v of room.activeVotes.values()) {
+        if (v.timer) clearTimeout(v.timer);
+      }
+    }
     this.rooms.delete(String(tripId));
   }
 }

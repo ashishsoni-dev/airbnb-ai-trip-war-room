@@ -2,6 +2,7 @@ import { verifyAccessToken } from '../middleware/jwtAuth.js';
 import { Trip } from '../models/Trip.js';
 import { ChatMessage } from '../models/ChatMessage.js';
 import { boardStateManager } from '../services/boardStateManager.js';
+import { evaluateRoomConflicts } from '../services/conflictDetector.js';
 
 const LEADER_GRACE_MS = Number(process.env.LEADER_DISCONNECT_GRACE_MS) || 10000;
 
@@ -42,6 +43,35 @@ export function attachTripGateway(io) {
     }
   });
 
+  const broadcastVoteResolved = async (tripId, itemId, lockWinner = true) => {
+    try {
+      const resolved = await boardStateManager.resolveVote({ tripId, itemId, lockWinner });
+      const roomChannel = `trip:${tripId}`;
+      io.to(roomChannel).emit(
+        'trip.vote.resolved',
+        envelope('trip.vote.resolved', tripId, {
+          itemId: resolved.itemId,
+          winningVenueId: resolved.winningVenueId,
+          winningCandidate: resolved.winningCandidate,
+          tally: resolved.tally
+        })
+      );
+      io.to(roomChannel).emit(
+        'trip.board.update',
+        envelope('trip.board.update', tripId, {
+          mutation: 'vote_resolved',
+          itemId: resolved.itemId,
+          item: resolved.item,
+          items: resolved.items
+        })
+      );
+      await evaluateRoomConflicts({ tripId, items: resolved.items, io });
+      return resolved;
+    } catch (err) {
+      return null;
+    }
+  };
+
   io.on('connection', (socket) => {
     socket.joinedTrips = new Map();
 
@@ -70,7 +100,7 @@ export function attachTripGateway(io) {
           throw new Error('Forbidden: not a participant of this Trip Room');
         }
 
-        const room = await boardStateManager.getOrLoadRoom(tripId);
+        const room = boardStateManager.rooms.get(String(tripId));
         const roomChannel = `trip:${tripId}`;
         await socket.join(roomChannel);
         socket.joinedTrips.set(String(tripId), roomRole);
@@ -157,6 +187,8 @@ export function attachTripGateway(io) {
           })
         );
 
+        await evaluateRoomConflicts({ tripId, items: result.items, io });
+
         if (typeof ack === 'function') ack({ ok: true, item: result.item });
       } catch (err) {
         if (typeof ack === 'function') ack({ ok: false, error: err.message });
@@ -197,6 +229,8 @@ export function attachTripGateway(io) {
             items: result.items
           })
         );
+
+        await evaluateRoomConflicts({ tripId, items: result.items, io });
 
         if (typeof ack === 'function') ack({ ok: true, item: result.item });
       } catch (err) {
@@ -259,6 +293,92 @@ export function attachTripGateway(io) {
       }
     });
 
+    socket.on('trip.vote.open', async ({ tripId, payload } = {}, ack) => {
+      try {
+        const roomRole = socket.joinedTrips.get(String(tripId));
+        if (!roomRole) throw new Error('Join the Trip Room before opening a vote.');
+
+        const voteData = await boardStateManager.openVote({
+          tripId,
+          user: { ...socket.user, roomRole },
+          payload,
+          onAutoResolve: (expiredItemId) => broadcastVoteResolved(tripId, expiredItemId, true)
+        });
+
+        const roomChannel = `trip:${tripId}`;
+        io.to(roomChannel).emit(
+          'trip.vote.open',
+          envelope('trip.vote.open', tripId, {
+            itemId: voteData.itemId,
+            candidateVenueIds: voteData.candidateVenueIds,
+            candidates: voteData.candidates,
+            closesAt: voteData.closesAt
+          })
+        );
+        io.to(roomChannel).emit(
+          'trip.board.update',
+          envelope('trip.board.update', tripId, {
+            mutation: 'vote_open',
+            item: voteData.item,
+            items: voteData.items
+          })
+        );
+
+        if (typeof ack === 'function') {
+          ack({
+            ok: true,
+            itemId: voteData.itemId,
+            candidateVenueIds: voteData.candidateVenueIds,
+            closesAt: voteData.closesAt
+          });
+        }
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('trip.vote.cast', async ({ tripId, payload } = {}, ack) => {
+      try {
+        const roomRole = socket.joinedTrips.get(String(tripId));
+        if (!roomRole) throw new Error('Join the Trip Room before casting a vote.');
+
+        const castResult = await boardStateManager.castVote({
+          tripId,
+          user: { ...socket.user, roomRole },
+          payload
+        });
+
+        io.to(`trip:${tripId}`).emit(
+          'trip.vote.cast',
+          envelope('trip.vote.cast', tripId, castResult)
+        );
+
+        if (typeof ack === 'function') ack({ ok: true, ...castResult });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
+    socket.on('trip.vote.resolve', async ({ tripId, payload } = {}, ack) => {
+      try {
+        const roomRole = socket.joinedTrips.get(String(tripId));
+        if (roomRole !== 'leader' && roomRole !== 'admin') {
+          throw new Error('Forbidden: Only the Trip Leader can manually resolve a vote.');
+        }
+
+        const resolved = await broadcastVoteResolved(
+          tripId,
+          payload?.itemId,
+          payload?.lockWinner !== false
+        );
+        if (!resolved) throw new Error('Unable to resolve vote session.');
+
+        if (typeof ack === 'function') ack({ ok: true, ...resolved });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
     socket.on('trip.chat.message', async ({ tripId, body } = {}, ack) => {
       try {
         const roomRole = socket.joinedTrips.get(String(tripId));
@@ -298,7 +418,7 @@ export function attachTripGateway(io) {
 
     socket.on('disconnect', async () => {
       for (const [tripId, roomRole] of socket.joinedTrips.entries()) {
-        const room = await boardStateManager.getOrLoadRoom(tripId);
+        const room = boardStateManager.rooms.get(String(tripId));
         if (!room) continue;
 
         const entry = room.onlineUsers.get(socket.user.id);
@@ -337,7 +457,8 @@ export function attachTripGateway(io) {
                   displayName: socket.user.displayName,
                   action: 'leader_disconnected',
                   leaderDisconnected: true,
-                  details: 'Trip Leader disconnected. Lock and room setting mutations are frozen until reconnection.',
+                  details:
+                    'Trip Leader disconnected. Lock and room setting mutations are frozen until reconnection.',
                   participantCount: room.onlineUsers.size,
                   onlineUsers: summarizeOnlineUsers(room)
                 })
