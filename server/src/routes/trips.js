@@ -345,4 +345,69 @@ router.get(
   }
 );
 
+
+router.get(
+  '/:id/analytics',
+  requireAuth,
+  requireTripRole('viewer', 'planner', 'leader', 'admin'),
+  async (req, res, next) => {
+    try {
+      const trip = await Trip.findById(req.params.id).populate(
+        'participantIds',
+        'displayName email role preferences'
+      );
+      if (!trip) return res.status(404).json({ error: 'Trip Room not found.' });
+
+      const items = await ItineraryItem.find({ tripId: trip._id });
+      const messages = await ChatMessage.find({ tripId: trip._id }).sort({ ts: 1 });
+
+      const aiQuestionsAsked = messages.filter((m) => m.type === 'ai_answer').length;
+      const conflictEvents = messages.filter((m) => m.type === 'conflict');
+      const conflictsFlagged = conflictEvents.length;
+
+      // Current live conflicts check to compute resolved count
+      const liveConflicts = await evaluateRoomConflicts({
+        tripId: trip._id,
+        items,
+        io: null,
+        persist: false
+      });
+      const conflictsResolved = Math.max(0, conflictsFlagged - liveConflicts.length);
+
+      const firstTs = messages.length > 0 ? messages[0].ts : new Date(trip.createdAt).getTime();
+      const lastTs = messages.length > 0 ? messages[messages.length - 1].ts : Date.now();
+      const elapsedHours = Math.max(0.5, Number(((lastTs - firstTs) / 3600000).toFixed(1)));
+
+      const stageBreakdown = {
+        drafting: items.filter((i) => i.lifecycleStage === 'drafting').length,
+        voting: items.filter((i) => i.lifecycleStage === 'voting').length,
+        locked: items.filter((i) => i.lifecycleStage === 'locked').length
+      };
+
+      const budgetBreakdown = calculateEvenSplit({
+        items,
+        participants: trip.participantIds || []
+      });
+
+      return res.status(200).json({
+        tripId: trip._id.toString(),
+        destination: trip.destination,
+        status: trip.status,
+        planningDurationHours: elapsedHours,
+        peakConcurrentPlanners: Math.max(1, (trip.participantIds || []).length),
+        totalMessages: messages.length,
+        aiQuestionsAsked,
+        conflictsFlagged,
+        conflictsResolved,
+        activeConflictsCount: liveConflicts.length,
+        totalPinnedItems: items.length,
+        stageBreakdown,
+        budgetBreakdown
+      });
+    } catch (err) {
+      return next(err);
+    }
+  }
+);
+
 export default router;

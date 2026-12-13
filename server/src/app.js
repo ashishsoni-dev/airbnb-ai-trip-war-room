@@ -1,3 +1,4 @@
+import recommendationsRoutes from './routes/recommendations.js';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -38,6 +39,7 @@ export function createApp() {
   app.use('/api/v1/trips/:id/ai', aiRouter);
   app.use('/api/v1/destinations', destinationsRouter);
   app.use('/api/v1/admin', adminRouter);
+  app.use('/api/v1/recommendations', recommendationsRoutes);
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'Endpoint not found.' });
