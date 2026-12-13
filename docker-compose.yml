@@ -1,0 +1,53 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: airbnb-warroom-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: airbnb-warroom-server
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      NODE_ENV: development
+      PORT: 5000
+      CLIENT_URL: http://localhost:5173
+      MONGO_URI: mongodb://mongo:27017/airbnb_trip_war_room
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local_docker_access_secret_2026}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-local_docker_refresh_secret_2026}
+      JWT_ACCESS_EXPIRES_IN: 1h
+      JWT_REFRESH_EXPIRES_IN: 7d
+    depends_on:
+      mongo:
+        condition: service_healthy
+    command: sh -c "node src/seed/seedDatabase.js && node src/index.js"
+
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: airbnb-warroom-client
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_URL: http://localhost:5000/api/v1
+      VITE_SOCKET_URL: http://localhost:5000
+    depends_on:
+      - server
+
+volumes:
+  mongo_data:
