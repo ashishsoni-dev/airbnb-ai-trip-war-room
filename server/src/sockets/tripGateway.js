@@ -293,6 +293,32 @@ export function attachTripGateway(io) {
       }
     });
 
+    socket.on('trip.board.vote', async ({ tripId, payload } = {}, ack) => {
+      try {
+        const roomRole = socket.joinedTrips.get(String(tripId));
+        if (!roomRole) throw new Error('Join the Trip Room before voting.');
+
+        const result = await boardStateManager.toggleCardVote({
+          tripId,
+          user: { ...socket.user, roomRole },
+          payload
+        });
+
+        io.to(`trip:${tripId}`).emit(
+          'trip.board.update',
+          envelope('trip.board.update', tripId, {
+            mutation: 'vote',
+            item: result.item,
+            items: result.items
+          })
+        );
+
+        if (typeof ack === 'function') ack({ ok: true, item: result.item });
+      } catch (err) {
+        if (typeof ack === 'function') ack({ ok: false, error: err.message });
+      }
+    });
+
     socket.on('trip.vote.open', async ({ tripId, payload } = {}, ack) => {
       try {
         const roomRole = socket.joinedTrips.get(String(tripId));

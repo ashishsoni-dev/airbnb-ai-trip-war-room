@@ -3,12 +3,26 @@ import { io } from 'socket.io-client';
 
 const SocketContext = createContext(null);
 
+function getStoredUserRole() {
+  try {
+    const rawUser =
+      localStorage.getItem('warroom_user') ||
+      localStorage.getItem('user') ||
+      sessionStorage.getItem('user');
+    if (!rawUser) return null;
+    const parsed = JSON.parse(rawUser);
+    return parsed?.role || null;
+  } catch {
+    return null;
+  }
+}
+
 export function SocketProvider({ children }) {
   const socketRef = useRef(null);
   const [connected, setConnected] = useState(false);
   const [latencyMs, setLatencyMs] = useState(null);
   const [activeTripId, setActiveTripId] = useState(null);
-  const [roomRole, setRoomRole] = useState(null);
+  const [roomRole, setRoomRole] = useState(() => getStoredUserRole());
   const [leaderDisconnected, setLeaderDisconnected] = useState(false);
   const [items, setItems] = useState([]);
   const [onlineUsers, setOnlineUsers] = useState([]);
@@ -16,11 +30,17 @@ export function SocketProvider({ children }) {
   const [conflict, setConflict] = useState(null);
   const [latestAiSuggestion, setLatestAiSuggestion] = useState(null);
 
-  const connectAndJoin = useCallback((tripId, initialMessages = []) => {
+  const connectAndJoin = useCallback((tripId, initialMessages = [], fallbackRole = null) => {
     const token =
+      localStorage.getItem('warroom_access_token') ||
       localStorage.getItem('accessToken') ||
       localStorage.getItem('token') ||
       sessionStorage.getItem('accessToken');
+
+    const resolvedFallbackRole = fallbackRole || getStoredUserRole() || 'member';
+    if (fallbackRole || getStoredUserRole()) {
+      setRoomRole((prev) => prev || resolvedFallbackRole);
+    }
 
     if (!token || !tripId) return;
 
@@ -37,6 +57,7 @@ export function SocketProvider({ children }) {
 
     const sock = io(serverUrl, {
       auth: { token },
+      query: { token },
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionDelay: 500
@@ -48,10 +69,17 @@ export function SocketProvider({ children }) {
       sock.emit('trip.room.join', { tripId }, (ack) => {
         if (ack?.ok) {
           setActiveTripId(tripId);
-          setRoomRole(ack.roomRole);
+          setRoomRole(ack.roomRole || resolvedFallbackRole);
           setLeaderDisconnected(Boolean(ack.leaderDisconnected));
-          setItems(ack.items || []);
-          setOnlineUsers(ack.onlineUsers || []);
+          if (Array.isArray(ack.items) && ack.items.length > 0) {
+            setItems(ack.items);
+          }
+          if (Array.isArray(ack.onlineUsers)) {
+            setOnlineUsers(ack.onlineUsers);
+          }
+        } else {
+          setActiveTripId(tripId);
+          setRoomRole((prev) => prev || resolvedFallbackRole);
         }
       });
     };
@@ -62,6 +90,10 @@ export function SocketProvider({ children }) {
     });
 
     sock.on('disconnect', () => {
+      setConnected(false);
+    });
+
+    sock.on('connect_error', () => {
       setConnected(false);
     });
 
@@ -145,6 +177,7 @@ export function SocketProvider({ children }) {
   const pinCard = (tripId, payload) => emitAck('trip.board.pin', { tripId, payload });
   const moveCard = (tripId, payload) => emitAck('trip.board.move', { tripId, payload });
   const stageCard = (tripId, payload) => emitAck('trip.board.stage', { tripId, payload });
+  const voteCard = (tripId, itemId) => emitAck('trip.board.vote', { tripId, payload: { itemId } });
   const removeCard = (tripId, itemId) => emitAck('trip.board.remove', { tripId, payload: { itemId } });
   const sendChat = (tripId, body) => emitAck('trip.chat.message', { tripId, body });
 
@@ -167,6 +200,7 @@ export function SocketProvider({ children }) {
         pinCard,
         moveCard,
         stageCard,
+        voteCard,
         removeCard,
         sendChat
       }}

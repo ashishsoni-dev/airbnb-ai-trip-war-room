@@ -103,6 +103,7 @@ export default function AuthProfilePage() {
   const [dietaryTags, setDietaryTags] = useState(['vegetarian', 'vegan']);
   const [budgetCeiling, setBudgetCeiling] = useState(150);
   const [inviteCode, setInviteCode] = useState('AB-7Q2K');
+  const [selectedDemoEmail, setSelectedDemoEmail] = useState('ananya.sharma@example.com');
 
   const [inviteStatus, setInviteStatus] = useState({ state: 'idle', info: null });
   const [systemOnline, setSystemOnline] = useState(true);
@@ -136,6 +137,7 @@ export default function AuthProfilePage() {
   };
 
   const applyDemoPreset = (preset) => {
+    setSelectedDemoEmail(preset.email);
     setMode('signin');
     setDisplayName(preset.displayName);
     setEmail(preset.email);
@@ -170,7 +172,18 @@ export default function AuthProfilePage() {
         inviteCode: inviteCode.trim()
       };
 
-      const res = mode === 'signin' ? await login(payload) : await register(payload);
+      let res;
+      try {
+        res = mode === 'signin' ? await login(payload) : await register(payload);
+      } catch (authErr) {
+        // Retry without inviteCode if backend rejects invite attach during login
+        if (payload.inviteCode) {
+          const { inviteCode: _ignored, ...fallbackPayload } = payload;
+          res = mode === 'signin' ? await login(fallbackPayload) : await register(fallbackPayload);
+        } else {
+          throw authErr;
+        }
+      }
 
       if (res.user?.role === 'admin' && !inviteCode.trim()) {
         navigate('/admin/venues');
@@ -238,16 +251,24 @@ export default function AuthProfilePage() {
               Seeded RBAC Quick-Fill:
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {DEMO_ACCOUNTS.map((demo) => (
-                <button
-                  key={demo.email}
-                  type="button"
-                  onClick={() => applyDemoPreset(demo)}
-                  className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[#1E293B] hover:bg-[#263147] text-slate-200 border border-[#263147] transition"
-                >
-                  {demo.label}
-                </button>
-              ))}
+              {DEMO_ACCOUNTS.map((demo) => {
+                const isSelected = selectedDemoEmail === demo.email;
+                return (
+                  <button
+                    key={demo.email}
+                    type="button"
+                    onClick={() => applyDemoPreset(demo)}
+                    aria-pressed={isSelected}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#22D3EE]/15 text-[#22D3EE] border-[#22D3EE] shadow-sm shadow-[#22D3EE]/20'
+                        : 'bg-[#1E293B] hover:bg-[#263147] text-slate-200 border-[#263147]'
+                    }`}
+                  >
+                    {demo.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -309,7 +330,7 @@ export default function AuthProfilePage() {
                     type="email"
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => { setSelectedDemoEmail(''); setEmail(e.target.value); }}
                     placeholder="ananya.sharma@example.com"
                     className="w-full px-3.5 py-2.5 rounded-lg bg-[#1E293B] border border-[#263147] text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#FF5A36]"
                   />
@@ -350,8 +371,8 @@ export default function AuthProfilePage() {
                         <button
                           key={r.id}
                           type="button"
-                          onClick={() => setRole(r.id)}
-                          className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition ${
+                          onClick={() => { setRole(r.id); if (mode === 'signin') { const m = DEMO_ACCOUNTS.find((d) => d.role === r.id); if (m) applyDemoPreset(m); } }}
+                          className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1 transition cursor-pointer ${
                             active
                               ? 'bg-[#FF5A36] text-white shadow'
                               : 'text-slate-400 hover:text-slate-200'
@@ -472,7 +493,7 @@ export default function AuthProfilePage() {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-3 px-5 rounded-xl bg-[#FF5A36] hover:bg-[#E04826] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#FF5A36]/25 transition"
+                  className="w-full py-3 px-5 rounded-xl bg-[#FF5A36] hover:bg-[#E04826] disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#FF5A36]/25 transition cursor-pointer"
                 >
                   <span>
                     {submitting ? 'Authenticating...' : 'Save Profile & Continue'}

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useTripSocket } from '../context/SocketContext.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api/v1';
 
@@ -18,6 +19,7 @@ function addThirtyMinutes(hhmm = '12:00') {
 
 export default function WarRoomPage() {
   const { tripId } = useParams();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const {
     connected,
@@ -36,6 +38,7 @@ export default function WarRoomPage() {
     pinCard,
     moveCard,
     stageCard,
+    voteCard,
     removeCard,
     sendChat
   } = useTripSocket();
@@ -63,6 +66,7 @@ export default function WarRoomPage() {
   const [chatInput, setChatInput] = useState('');
 
   const token =
+    localStorage.getItem('warroom_access_token') ||
     localStorage.getItem('accessToken') ||
     localStorage.getItem('token') ||
     sessionStorage.getItem('accessToken');
@@ -82,7 +86,7 @@ export default function WarRoomPage() {
       setItems(data.items || []);
       const defaultAnchor = (data.items || []).find((i) => i.venueCode === 'venue_3393') || data.items?.[0];
       if (defaultAnchor && !anchorItemId) setAnchorItemId(defaultAnchor._id);
-      connectAndJoin(tripId, data.recentMessages || []);
+      connectAndJoin(tripId, data.recentMessages ?? data.messages ?? [], data.role || data.trip?.role || null);
     } catch (err) {
       console.error(err);
     } finally {
@@ -202,8 +206,40 @@ export default function WarRoomPage() {
     }
   };
 
+  const findOpenSlot = (targetDay) => {
+    const dayItems = (items || []).filter((it) => Number(it.dayIndex) === Number(targetDay));
+    const toMins = (hhmm) => {
+      const [h, m] = String(hhmm || '18:00').split(':').map(Number);
+      return (Number.isFinite(h) ? h : 18) * 60 + (Number.isFinite(m) ? m : 0);
+    };
+    const toTime = (mins) => {
+      const clamped = Math.min(22 * 60, Math.max(9 * 60, mins));
+      return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
+    };
+
+    let candidateStart = 18 * 60;
+    const sorted = [...dayItems].sort((a, b) => toMins(a.startTime) - toMins(b.startTime));
+    for (const it of sorted) {
+      const s = toMins(it.startTime);
+      const e = toMins(it.endTime);
+      if (candidateStart + 90 <= s) break;
+      if (e > candidateStart) candidateStart = e + 15;
+    }
+
+    const startStr = toTime(candidateStart);
+    const endStr = toTime(candidateStart + 90);
+    return { startTime: startStr, endTime: endStr };
+  };
+
   const handlePinAiCandidate = async (candidate) => {
     if (!candidate) return;
+    const dayCounts = [1, 2, 3].map((d) => ({
+      day: d,
+      count: (items || []).filter((it) => Number(it.dayIndex) === d).length
+    }));
+    const targetDay = dayCounts.sort((a, b) => a.count - b.count)[0]?.day || 2;
+    const slot = findOpenSlot(targetDay);
+
     const ack = await pinCard(tripId, {
       venueId: candidate._id,
       venueCode: candidate.venueId,
@@ -211,9 +247,9 @@ export default function WarRoomPage() {
       category: candidate.category || 'dinner',
       pricePerPerson: candidate.pricePerPerson,
       dietaryTags: candidate.dietaryTags || [],
-      dayIndex: 1,
-      startTime: '19:30',
-      endTime: '21:00'
+      dayIndex: targetDay,
+      startTime: slot.startTime,
+      endTime: slot.endTime
     });
     if (!ack?.ok && ack?.error) {
       setConflict({ details: ack.error });
@@ -242,27 +278,27 @@ export default function WarRoomPage() {
   const days = [1, 2, 3];
 
   return (
-    <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col" style={{ fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif" }}>
       {/* Top War Room Header */}
-      <header className="border-b border-[#263147] bg-[#161E2E] px-6 py-3.5 flex flex-wrap items-center justify-between gap-4">
+      <header className="border-b border-[#263147] bg-[#111827]/95 backdrop-blur-md px-6 py-3.5 flex flex-wrap items-center justify-between gap-4 sticky top-0 z-20">
         <div className="flex items-center gap-4">
           <button
             onClick={() => navigate('/dashboard')}
-            className="text-xs font-medium px-2.5 py-1.5 rounded-lg bg-[#1E293B] border border-[#263147] hover:border-slate-500 text-slate-300"
+            className="text-xs font-medium px-3 py-1.5 rounded-lg bg-[#1E293B] border border-[#263147] hover:border-[#22D3EE]/50 text-slate-200 transition cursor-pointer"
           >
-            &larr; Rooms
+            ← Rooms
           </button>
           <div>
             <div className="flex items-center gap-2.5">
               <span className="text-xs font-bold uppercase tracking-wider text-[#FF5A36]">
                 Airbnb AI Trip War Room
               </span>
-              <span className="text-slate-600">&bull;</span>
+              <span className="text-slate-600">•</span>
               <span className="text-xs font-mono uppercase px-2 py-0.5 rounded-full bg-[#1E293B] text-slate-300 border border-[#263147]">
                 Role: {roomRole || 'guest'}
               </span>
             </div>
-            <h1 className="text-lg font-semibold text-white mt-0.5">
+            <h1 className="text-lg font-bold tracking-tight text-white mt-0.5">
               {trip?.destination || 'Trip Room'}
             </h1>
           </div>
@@ -270,7 +306,7 @@ export default function WarRoomPage() {
           {trip?.inviteCode && (
             <button
               onClick={handleCopyInvite}
-              className="ml-2 px-3 py-1.5 rounded-lg bg-[#1E293B] border border-[#263147] hover:border-[#22D3EE]/60 flex items-center gap-2 text-xs font-mono"
+              className="ml-2 px-3 py-1.5 rounded-lg bg-[#1E293B] border border-[#263147] hover:border-[#22D3EE]/60 hover:bg-[#263147]/70 flex items-center gap-2 text-xs font-mono transition cursor-pointer"
               title="Copy Room Invite Code"
             >
               <span className="text-slate-400">Invite Code:</span>
@@ -401,9 +437,19 @@ export default function WarRoomPage() {
 
                           <div className="mt-2 flex items-center justify-between text-xs text-slate-400 font-mono">
                             <span>${item.pricePerPerson}/pp</span>
-                            <span className="px-1.5 py-0.5 rounded bg-[#0B1120] text-slate-300">
-                              v{item.positionVersion}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {Object.keys(item.votes || {}).length > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#F59E0B]/15 text-[#FBBF24] border border-[#F59E0B]/30">
+                                  {Object.keys(item.votes || {}).length} {Object.keys(item.votes || {}).length === 1 ? 'vote' : 'votes'}
+                                </span>
+                              )}
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-[#0B1120] text-slate-400"
+                                title="Optimistic concurrency board revision"
+                              >
+                                rev {item.positionVersion}
+                              </span>
+                            </div>
                           </div>
 
                           {item.dietaryTags?.length > 0 && (
@@ -432,16 +478,24 @@ export default function WarRoomPage() {
                                 </button>
                               )}
 
-                              {item.lifecycleStage === 'drafting' && (
-                                <button
-                                  onClick={() =>
-                                    stageCard(tripId, { itemId: item._id, targetStage: 'voting' })
-                                  }
-                                  className="text-[11px] px-2 py-1 rounded bg-[#F59E0B]/15 text-[#FBBF24] border border-[#F59E0B]/30"
-                                >
-                                  Vote
-                                </button>
-                              )}
+                              {!isLocked && (() => {
+                                const voteEntries = Object.entries(item.votes || {});
+                                const myId = String(user?.id || user?._id || '');
+                                const hasVoted = Boolean(myId && item.votes?.[myId]);
+                                return (
+                                  <button
+                                    onClick={() => voteCard(tripId, item._id)}
+                                    title={voteEntries.length > 0 ? `Voted by: ${voteEntries.map(([, name]) => name).join(', ')}` : 'Cast your vote'}
+                                    className={`text-[11px] px-2 py-1 rounded border transition cursor-pointer ${
+                                      hasVoted
+                                        ? 'bg-[#F59E0B] text-[#0B1120] border-[#F59E0B] font-semibold'
+                                        : 'bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 text-[#FBBF24] border-[#F59E0B]/30'
+                                    }`}
+                                  >
+                                    {hasVoted ? 'Voted' : 'Vote'}{voteEntries.length > 0 ? ` (${voteEntries.length})` : ''}
+                                  </button>
+                                );
+                              })()}
 
                               {isLeaderOrAdmin && !isLocked && (
                                 <button
@@ -472,9 +526,9 @@ export default function WarRoomPage() {
                               {(!isLocked || isLeaderOrAdmin) && (
                                 <button
                                   onClick={() => removeCard(tripId, item._id)}
-                                  className="ml-auto text-[11px] px-2 py-1 rounded text-slate-400 hover:text-[#EF4444]"
+                                  className="ml-auto text-xs font-mono px-2 py-1 rounded text-slate-400 hover:text-[#EF4444] hover:bg-[#EF4444]/10 transition cursor-pointer"
                                 >
-                                  &times;
+                                  ×
                                 </button>
                               )}
                             </div>
@@ -499,7 +553,7 @@ export default function WarRoomPage() {
         </main>
 
         {/* Right 35% (4 cols): AI Concierge, Live Budget & Group Chat Sidebar */}
-        <aside className="lg:col-span-4 bg-[#161E2E] flex flex-col h-full">
+        <aside className="lg:col-span-4 self-start bg-[#161E2E] flex flex-col lg:sticky lg:top-4 lg:max-h-[calc(100vh-104px)] overflow-hidden">
           {/* Sidebar Tabs */}
           <div className="grid grid-cols-3 border-b border-[#263147] text-xs font-medium">
             <button
@@ -545,7 +599,7 @@ export default function WarRoomPage() {
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     <span className="text-[11px] px-2.5 py-1 rounded-full bg-[#22D3EE]/10 border border-[#22D3EE]/30 text-[#22D3EE] font-mono">
-                      Ceiling &le; ${groupConstraints.strictestCeiling}/pp
+                      Ceiling ≤ ${groupConstraints.strictestCeiling}/pp
                     </span>
                     {groupConstraints.dietaryTags.map((tag) => (
                       <span
@@ -559,7 +613,7 @@ export default function WarRoomPage() {
                       Open +30m buffer
                     </span>
                     <span className="text-[11px] px-2.5 py-1 rounded-full bg-[#1E293B] border border-[#263147] text-slate-300 font-mono">
-                      &le; 2km radius
+                      ≤ 2km radius
                     </span>
                   </div>
                 </div>
@@ -706,42 +760,79 @@ export default function WarRoomPage() {
 
           {/* TAB 3: Real-Time Group Chat */}
           {activeTab === 'chat' && (
-            <div className="p-4 flex-1 flex flex-col justify-between overflow-hidden">
-              <div className="space-y-2.5 overflow-y-auto pr-1 flex-1">
-                {messages.map((m, idx) => (
-                  <div
-                    key={m.messageId || idx}
-                    className={`rounded-xl p-3 text-xs ${
-                      m.type === 'ai_answer'
-                        ? 'bg-[#22D3EE]/10 border border-[#22D3EE]/30 text-slate-100'
-                        : 'bg-[#1E293B] border border-[#263147] text-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span
-                        className={`font-semibold ${
-                          m.type === 'ai_answer' ? 'text-[#22D3EE]' : 'text-[#FF5A36]'
-                        }`}
-                      >
-                        {m.senderName || 'Traveler'}
-                      </span>
-                    </div>
-                    <p className="leading-relaxed">{m.body}</p>
-                  </div>
-                ))}
+            <div className="flex flex-col flex-1 min-h-0">
+              <div className="px-4 py-2.5 border-b border-[#263147]/80 bg-[#121927] flex items-center justify-between text-[11px] text-slate-400">
+                <span>Live Room Feed · {messages.length} messages</span>
+                <span className="font-mono text-[#10B981]">Synced</span>
               </div>
 
-              <form onSubmit={handleSendChat} className="pt-3 border-t border-[#263147] flex gap-2">
+              <div className="p-3.5 space-y-2.5 flex-1 min-h-[260px] max-h-[460px] overflow-y-auto">
+                {messages.length === 0 ? (
+                  <div className="h-40 flex flex-col items-center justify-center text-center px-4 text-xs text-slate-400">
+                    <p className="font-medium text-slate-300">No messages in this room yet</p>
+                    <p className="text-[11px] text-slate-500 mt-1">Coordinate timings, votes, or venue ideas with your group.</p>
+                  </div>
+                ) : (
+                  messages.map((m, idx) => {
+                    const isAi = m.type === 'ai_answer';
+                    const isGuard = m.type === 'conflict' || (m.senderName || '').toLowerCase().includes('guard');
+                    const sender = m.senderName || 'Traveler';
+                    const initials = sender.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
+                    const timeStr = m.ts ? new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+
+                    return (
+                      <div
+                        key={m.messageId || idx}
+                        className={`rounded-xl p-3 text-xs transition ${
+                          isAi
+                            ? 'bg-[#22D3EE]/10 border border-[#22D3EE]/30 text-slate-100'
+                            : isGuard
+                              ? 'bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-amber-100'
+                              : 'bg-[#1E293B]/90 border border-[#263147] text-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1.5">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
+                                isAi
+                                  ? 'bg-[#22D3EE]/20 text-[#22D3EE]'
+                                  : isGuard
+                                    ? 'bg-[#F59E0B]/20 text-[#FBBF24]'
+                                    : 'bg-[#FF5A36]/20 text-[#FF5A36]'
+                              }`}
+                            >
+                              {isAi ? 'AI' : isGuard ? '!' : initials}
+                            </span>
+                            <span
+                              className={`font-semibold truncate ${
+                                isAi ? 'text-[#22D3EE]' : isGuard ? 'text-[#FBBF24]' : 'text-white'
+                              }`}
+                            >
+                              {sender}
+                            </span>
+                          </div>
+                          {timeStr && <span className="text-[10px] font-mono text-slate-400 shrink-0">{timeStr}</span>}
+                        </div>
+                        <p className="leading-relaxed text-slate-200 break-words">{m.body}</p>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <form onSubmit={handleSendChat} className="p-3 border-t border-[#263147] bg-[#121927] flex items-center gap-2">
                 <input
                   type="text"
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder="Message trip group..."
-                  className="flex-1 rounded-lg bg-[#1E293B] border border-[#263147] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#22D3EE]"
+                  className="flex-1 rounded-lg bg-[#1E293B] border border-[#263147] px-3 py-2 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-[#22D3EE]"
                 />
                 <button
                   type="submit"
-                  className="px-3.5 py-2 rounded-lg bg-[#FF5A36] text-white text-xs font-semibold"
+                  disabled={!chatInput.trim()}
+                  className="px-3.5 py-2 rounded-lg bg-[#FF5A36] hover:bg-[#ff6d4d] disabled:opacity-40 text-white text-xs font-semibold transition cursor-pointer shrink-0"
                 >
                   Send
                 </button>
@@ -818,6 +909,7 @@ export default function WarRoomPage() {
               >
                 Pin Card
               </button>
+                <button type="button" onClick={() => { setDismissedConflictKey(JSON.stringify(activeConflict || {})); setActiveConflict(null); }} className="px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 hover:bg-white/20 text-white border border-white/20 transition cursor-pointer">Dismiss</button>
             </div>
           </form>
         </div>

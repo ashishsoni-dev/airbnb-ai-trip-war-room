@@ -289,6 +289,43 @@ class BoardStateManager {
     return { item, items: this.getItemsArray(room) };
   }
 
+  async toggleCardVote({ tripId, user, payload }) {
+    const room = await this.getOrLoadRoom(tripId);
+    if (!room) throw Object.assign(new Error('Trip Room not found.'), { status: 404 });
+    if (user.roomRole === 'viewer') {
+      throw Object.assign(new Error('Forbidden: Viewers cannot vote on itinerary items.'), { status: 403 });
+    }
+
+    const item = room.items.get(String(payload?.itemId));
+    if (!item) throw Object.assign(new Error('Itinerary item not found.'), { status: 404 });
+    if (item.lifecycleStage === 'locked') {
+      throw Object.assign(new Error('Cannot vote on a Locked item.'), { status: 409 });
+    }
+
+    const votes = { ...(item.votes || {}) };
+    const uid = String(user.id);
+    if (votes[uid]) {
+      delete votes[uid];
+    } else {
+      votes[uid] = user.displayName || 'Traveler';
+    }
+
+    item.votes = votes;
+    const voteCount = Object.keys(votes).length;
+    if (voteCount > 0 && item.lifecycleStage === 'drafting') {
+      item.lifecycleStage = 'voting';
+    } else if (voteCount === 0 && item.lifecycleStage === 'voting' && !room.activeVotes.has(item._id)) {
+      item.lifecycleStage = 'drafting';
+    }
+    item.updatedAt = new Date().toISOString();
+
+    room.items.set(item._id, item);
+    room.dirtyItemIds.add(item._id);
+    await this.flushDirtyItems(tripId);
+
+    return { item, items: this.getItemsArray(room) };
+  }
+
   async openVote({ tripId, user, payload, onAutoResolve }) {
     const room = await this.getOrLoadRoom(tripId);
     if (!room) throw Object.assign(new Error('Trip Room not found.'), { status: 404 });
