@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
-import { apiRequest } from '../api/client.js';
+import { apiRequest, getStoredTokens } from '../api/client.js';
 
 const SAMPLE_JSON = JSON.stringify(
   {
@@ -24,7 +24,8 @@ const SAMPLE_JSON = JSON.stringify(
 );
 
 export default function AdminVenueStudioPage() {
-  const { user, token } = useAuth();
+  const { user } = useAuth();
+  const token = getStoredTokens()?.accessToken;
   const navigate = useNavigate();
 
   const [destination, setDestination] = useState('Lisbon, Portugal');
@@ -219,7 +220,7 @@ export default function AdminVenueStudioPage() {
               Venue & Lodging Catalog — {destination} ({filteredVenues.length})
             </h2>
             <div className="flex gap-2">
-              {['all', 'dinner', 'activity', 'lodging', 'cafe'].map((cat) => (
+              {['all', 'dinner', 'lunch', 'activity', 'lodging', 'cafe'].map((cat) => (
                 <button
                   key={cat}
                   onClick={() => setCategoryFilter(cat)}

@@ -5,6 +5,7 @@ import { SocketProvider } from './context/SocketContext.jsx';
 import AuthProfilePage from './pages/AuthProfilePage.jsx';
 import DashboardPage from './pages/DashboardPage.jsx';
 import WarRoomPage from './pages/WarRoomPage.jsx';
+import AdminVenueStudioPage from './pages/AdminVenueStudioPage.jsx';
 
 export default function App() {
   return (
@@ -15,6 +16,7 @@ export default function App() {
             <Route path="/auth" element={<AuthProfilePage />} />
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/trips/:tripId" element={<WarRoomPage />} />
+            <Route path="/admin/venues" element={<AdminVenueStudioPage />} />
             <Route path="*" element={<Navigate to="/auth" replace />} />
           </Routes>
         </BrowserRouter>

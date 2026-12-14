@@ -71,3 +71,19 @@ export async function apiFetch(path, options = {}, retry = true) {
 
   return data;
 }
+
+export async function apiRequest(path, options = {}) {
+  const { token, body, headers = {}, ...rest } = options;
+  const mergedHeaders = { ...headers };
+  if (token) {
+    mergedHeaders.Authorization = `Bearer ${token}`;
+  }
+  const normalizedBody =
+    body !== undefined && typeof body !== 'string' ? JSON.stringify(body) : body;
+
+  return apiFetch(path, {
+    ...rest,
+    headers: mergedHeaders,
+    ...(normalizedBody !== undefined ? { body: normalizedBody } : {})
+  });
+}
